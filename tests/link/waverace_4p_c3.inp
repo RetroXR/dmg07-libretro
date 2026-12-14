@@ -1,0 +1,16 @@
+# Wave Race, player 3: frame, joypad mask (hex)
+# DOWN to MULTI on the title screen, START.
+420 0020
+424 0000
+450 0008
+454 0000
+# Rider entry: A for the letter A, START.
+930 0100
+934 0000
+960 0008
+964 0000
+# A on the starting grid.
+1750 0100
+1754 0000
+# Race holding A+LEFT.
+1950 0140

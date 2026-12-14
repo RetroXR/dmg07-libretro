@@ -1,0 +1,69 @@
+# Four Game Boys race Wave Race through the DMG-07 adapter, each on its own
+# gb-sio cable to one of the adapter's four ports. Every Game Boy chooses
+# MULTI, the adapter pings, all four answer and it switches to transmission;
+# each enters a one-letter name, player 1 picks the 550cc circuit, and all
+# four race, each holding its own buttons. The save comes in the race. Then
+# player 4's cable is pulled and plugged back in, and player 4 and the
+# adapter are reset.
+#
+# Binds dmg07, gambatte (gambatte_libretro.so with link interface v1) and
+# waverace (Wave Race (USA, Europe).gb):
+#
+#   make -C ~/ra/samples/link/harness proof PROOF=$PWD/tests/link/waverace_4p.scn \
+#      BIND='dmg07=/abs/dmg07_libretro.so gambatte=/abs/gambatte_libretro.so waverace=/abs/waverace.gb'
+#
+# The adapter's system RAM is its struct dmg07: byte 0 the phase (2 is
+# transmission), byte 2 the players that answered the ping, bytes 8-11 what
+# players 1-4 sent in the packet being relayed to all four.
+console 0 core=dmg07
+console 1 core=gambatte rom=waverace
+console 2 core=gambatte rom=waverace
+console 3 core=gambatte rom=waverace
+console 4 core=gambatte rom=waverace
+option 1 gambatte_gb_link_mode Link Cable
+option 2 gambatte_gb_link_mode Link Cable
+option 3 gambatte_gb_link_mode Link Cable
+option 4 gambatte_gb_link_mode Link Cable
+option 1 gambatte_gb_bootloader disabled
+option 2 gambatte_gb_bootloader disabled
+option 3 gambatte_gb_bootloader disabled
+option 4 gambatte_gb_bootloader disabled
+input 1 0 waverace_4p_c1.inp
+input 2 0 waverace_4p_c2.inp
+input 3 0 waverace_4p_c3.inp
+input 4 0 waverace_4p_c4.inp
+0 cable 0:0 1:0
+0 cable 0:1 2:0
+0 cable 0:2 3:0
+0 cable 0:3 4:0
+# Rider entry: all four answered the ping, the adapter is in transmission,
+# and it relays a byte from each player, 5C to 5F.
+972 expect 0 system 0 2
+972 expect 0 system 2 15
+972 expect 0 system 8 92
+972 expect 0 system 9 93
+972 expect 0 system 10 94
+972 expect 0 system 11 95
+1000 checkpoint entry
+1700 checkpoint grid
+# Leaving the starting grid, each player's byte, AC to AF.
+1854 expect 0 system 8 172
+1854 expect 0 system 9 173
+1854 expect 0 system 10 174
+1854 expect 0 system 11 175
+# In the race each player's buttons go to all four in turn: player 1 A (01),
+# player 2 A+RIGHT (11), player 4 A+B (03), player 3 A+LEFT (21).
+1957 expect 0 system 8 1
+1958 expect 0 system 9 17
+1959 expect 0 system 11 3
+1960 expect 0 system 10 33
+1995 save mid
+1995 checkpoint in_flight
+2200 checkpoint race
+2300 uncable 0:3
+2400 cable 0:3 4:0
+2450 checkpoint replugged
+2500 reset 4
+2550 reset 0
+2700 checkpoint after_reset
+2700 end

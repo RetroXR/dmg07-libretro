@@ -1,0 +1,26 @@
+# Wave Race, player 1: frame, joypad mask (hex)
+# DOWN to MULTI on the title screen, START.
+420 0020
+424 0000
+450 0008
+454 0000
+# Rider entry: A for the letter A, START.
+930 0100
+934 0000
+960 0008
+964 0000
+# Player 1: A for the circuit, A for 550cc, A for the course.
+1330 0100
+1334 0000
+1380 0100
+1384 0000
+1430 0100
+1434 0000
+# A on the starting grid.
+1750 0100
+1754 0000
+# Player 1 START: the race starts.
+1850 0008
+1854 0000
+# Race holding A.
+1950 0100
