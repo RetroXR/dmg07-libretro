@@ -719,14 +719,16 @@ RETRO_API void retro_cheat_set(unsigned index, bool enabled, const char *code)
    (void)code;
 }
 
+/* System RAM is the adapter's state, the struct dmg07 of dmg07.h: byte 0 the
+ * phase (DMG07_PING ... DMG07_TO_PING), 2 the players that answered the ping
+ * (bit k for player k+1), 3 RATE, 4 SIZE, 8-23 the packet being sent to every
+ * player and 24-39 the one being collected for the next. Read-only. */
 RETRO_API void *retro_get_memory_data(unsigned id)
 {
-   (void)id;
-   return NULL;
+   return id == RETRO_MEMORY_SYSTEM_RAM ? &st.adapter : NULL;
 }
 
 RETRO_API size_t retro_get_memory_size(unsigned id)
 {
-   (void)id;
-   return 0;
+   return id == RETRO_MEMORY_SYSTEM_RAM ? sizeof(st.adapter) : 0;
 }
