@@ -1,0 +1,43 @@
+# A DMG-07 with RetroArch's link test core on each of its four gb-sio ports
+# (8388608 Hz, a Game Boy frame of 140448 ticks), in the link harness. The
+# adapter is powered by port 0's cable and clocks every port; the test cores
+# send seeded payloads it reads as noise or ignores. All four ports advance
+# together. A save, a cable pulled and plugged back, port 0's (which powers
+# the adapter) too, and resets.
+#
+#   make -C ~/ra/samples/link/harness proof BUILD_DIR=/tmp/lh-gbp \
+#      PROOF=$PWD/tests/link/idle_test_core.scn \
+#      BIND='test=/abs/link_test_libretro.so dmg07=/abs/dmg07_libretro.so'
+console 0 core=dmg07
+console 1 core=test
+console 2 core=test
+console 3 core=test
+console 4 core=test
+option 1 link_test_protocol_0 gb-sio
+option 1 link_test_rate_0 8388608
+option 1 link_test_fps 8388608/140448
+option 2 link_test_protocol_0 gb-sio
+option 2 link_test_rate_0 8388608
+option 2 link_test_fps 8388608/140448
+option 2 link_test_seed 2
+option 3 link_test_protocol_0 gb-sio
+option 3 link_test_rate_0 8388608
+option 3 link_test_fps 8388608/140448
+option 3 link_test_seed 3
+option 3 link_test_lookahead_0 2
+option 4 link_test_protocol_0 gb-sio
+option 4 link_test_rate_0 8388608
+option 4 link_test_fps 8388608/140448
+option 4 link_test_seed 4
+0 cable 0:0 1:0
+0 cable 0:1 2:0
+5 cable 0:2 3:0
+120 save mid
+150 cable 0:3 4:0
+200 uncable 2:0
+230 cable 0:1 2:0
+250 uncable 0:0
+270 cable 0:0 1:0
+300 reset 0
+330 reset 3
+400 end

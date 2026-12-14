@@ -28,14 +28,23 @@
 
 #include <libretro.h>
 
-#include "link_interface.h"
 #include "dmg07.h"
 
 #define CORE_NAME    "DMG-07 4 Player Adapter"
 #define CORE_VERSION "1.0.0"
 
-#define LINK_PROTOCOL "gb-sio"
+#define LINK_PROTOCOL RETRO_LINK_PROTOCOL_GB_SIO
 #define LINK_CLOCK_RATE ((uint64_t)8388608)
+
+static const struct retro_link_port_info link_port_info[DMG07_PORTS] = {
+   { 0, LINK_PROTOCOL, "Player 1", LINK_CLOCK_RATE, 2, 0, 0 },
+   { 1, LINK_PROTOCOL, "Player 2", LINK_CLOCK_RATE, 2, 0, 0 },
+   { 2, LINK_PROTOCOL, "Player 3", LINK_CLOCK_RATE, 2, 0, 0 },
+   { 3, LINK_PROTOCOL, "Player 4", LINK_CLOCK_RATE, 2, 0, 0 },
+};
+static const struct retro_link_port_info *const link_ports[DMG07_PORTS + 1] = {
+   &link_port_info[0], &link_port_info[1], &link_port_info[2], &link_port_info[3], NULL
+};
 
 /* One Game Boy video frame in link ticks, so a frame here is a frame of the Game
  * Boys' (the printer's reasoning, gbprinter-libretro). */
@@ -59,7 +68,7 @@ enum { LS_FLAG_ARMED = 1, LS_FLAG_FAST = 2 };
 #define CLOCK_FLAGS LS_FLAG_FAST
 
 #define STATE_MAGIC 0x37304D44u /* "DM07" */
-#define STATE_VERSION 1u
+#define STATE_VERSION 2u
 
 typedef struct pending_msg
 {
@@ -76,7 +85,9 @@ typedef struct port_state
    uint8_t peer_sb;
    uint8_t peer_armed;
    uint8_t ever_armed;      /* this Game Boy has been armed since it was cabled */
-   uint8_t pad;
+   uint8_t self_id;         /* this port's index on its cable */
+   uint32_t peers;          /* machines on the cable, as this port last saw */
+   uint32_t pad;
    pending_msg pending[LINK_PENDING_MAX];
 } port_state;
 
@@ -99,9 +110,6 @@ static core_state st;
 static struct retro_link_interface link_iface;
 static int link_have_iface;
 static retro_link_port_t *handle[DMG07_PORTS];
-static int anchored[DMG07_PORTS];
-static unsigned peers[DMG07_PORTS];
-static int self_id[DMG07_PORTS];
 
 static retro_environment_t environ_cb;
 static retro_video_refresh_t video_cb;
@@ -146,36 +154,27 @@ static void log_msg(enum retro_log_level level, const char *fmt, ...)
 
 static int cabled(unsigned p)
 {
-   return handle[p] && peers[p] >= 2;
-}
-
-static uint64_t port_advance(unsigned p, uint64_t request, uint32_t *wake)
-{
-   uint64_t safe = st.now + LINK_HORIZON;
-   if (safe > st.port[p].promised)
-      st.port[p].promised = safe;
-   anchored[p] = 1;
-   return link_iface.advance(handle[p], st.now, safe, request, wake);
+   return handle[p] && st.port[p].peers >= 2;
 }
 
 static void port_send(unsigned p, uint64_t tick, uint8_t type, uint8_t sb, uint8_t flags)
 {
    uint8_t msg[LS_MSG_SIZE];
-   if (!anchored[p])
-      port_advance(p, st.now, NULL);
    if (tick < st.port[p].promised)
       tick = st.port[p].promised;
    memset(msg, 0, sizeof(msg));
    msg[0] = type;
-   msg[1] = (uint8_t)self_id[p];
+   msg[1] = st.port[p].self_id;
    msg[2] = sb;
    msg[3] = flags;
-   link_iface.send(handle[p], tick, RETRO_LINK_BROADCAST, msg, sizeof(msg));
+   link_iface.send_msg(handle[p], tick, RETRO_LINK_BROADCAST, msg, sizeof(msg));
 }
 
+/* Membership changes only at a frame edge, so this runs once a frame, after
+ * the frame-start advance. What it sees is kept in the savestate. */
 static void port_refresh(unsigned p)
 {
-   unsigned was = peers[p];
+   uint32_t was = st.port[p].peers;
    unsigned count = 0;
    int id;
 
@@ -188,22 +187,21 @@ static void port_refresh(unsigned p)
       if (count > 2 && was != 0)
          log_msg(RETRO_LOG_WARN, "player %u: %u machines on one cable; a Game Boy cable carries 2\n",
             p + 1, count);
-      self_id[p] = 0;
-      peers[p] = 0;
+      st.port[p].self_id = 0;
+      st.port[p].peers = 0;
    }
    else
    {
-      self_id[p] = id;
-      peers[p] = count;
+      st.port[p].self_id = (uint8_t)id;
+      st.port[p].peers = count;
    }
-   if (peers[p] != was)
+   if (st.port[p].peers != was)
    {
       /* What the old cable carried is not evidence about the new one. */
       st.port[p].pending_count = 0;
       st.port[p].peer_sb = 0xFF;
       st.port[p].peer_armed = 0;
-      anchored[p] = 0;
-      log_msg(RETRO_LOG_WARN, "player %u: %s\n", p + 1, peers[p] >= 2 ? "a Game Boy is cabled" : "no Game Boy");
+      log_msg(RETRO_LOG_WARN, "player %u: %s\n", p + 1, st.port[p].peers >= 2 ? "a Game Boy is cabled" : "no Game Boy");
    }
 }
 
@@ -215,11 +213,20 @@ static void port_pump(unsigned p)
    size_t len = sizeof(buf);
    port_state *s = &st.port[p];
 
-   while (link_iface.recv(handle[p], &tick, &from, buf, &len))
+   for (;;)
    {
+      if (!link_iface.recv_msg(handle[p], &tick, &from, buf, &len))
+      {
+         if (len == 0)
+            break;
+         /* Too long for any gb-sio message: throw it away. */
+         link_iface.recv_msg(handle[p], NULL, NULL, NULL, NULL);
+         len = sizeof(buf);
+         continue;
+      }
       /* Only the Game Boy's state matters: a Game Boy on an adapter never drives
        * the clock (Pan Docs: internal clock "results in garbage data"). */
-      if (len == LS_MSG_SIZE && buf[0] == LS_STATE)
+      if (len == LS_MSG_SIZE && buf[0] == LS_STATE && s->peers >= 2)
       {
          if (s->pending_count < LINK_PENDING_MAX)
          {
@@ -236,6 +243,59 @@ static void port_pump(unsigned p)
          log_msg(RETRO_LOG_WARN, "player %u: the Game Boy drove the clock; the adapter ignores it\n", p + 1);
       len = sizeof(buf);
    }
+}
+
+/* Every attached port at once: publish st.now and the promise, ask for
+ * `request`, and take what each grant made receivable. One advance_multi for
+ * two or more ports, never an advance each. Returns the smallest grant, or
+ * RETRO_LINK_UNBOUNDED when nothing bounds the adapter. */
+static uint64_t advance_all(uint64_t request)
+{
+   struct retro_link_wait w[DMG07_PORTS];
+   struct retro_link_wait *list[DMG07_PORTS];
+   unsigned n = 0, p, i;
+   uint64_t grant = RETRO_LINK_UNBOUNDED;
+
+   for (p = 0; p < DMG07_PORTS; p++)
+   {
+      uint64_t safe = st.now + LINK_HORIZON;
+      if (!handle[p])
+         continue;
+      if (safe > st.port[p].promised)
+         st.port[p].promised = safe;
+      memset(&w[n], 0, sizeof(w[n]));
+      w[n].handle = handle[p];
+      w[n].local_tick = st.now;
+      w[n].safe_tick = st.port[p].promised;
+      w[n].request_tick = request;
+      w[n].wake_flags = RETRO_LINK_WAKE_NONE;
+      list[n] = &w[n];
+      n++;
+   }
+   if (n == 0)
+      return RETRO_LINK_UNBOUNDED;
+   if (n == 1)
+      w[0].grant = link_iface.advance(w[0].handle, w[0].local_tick, w[0].safe_tick, w[0].request_tick, NULL);
+   else
+      link_iface.advance_multi(list, n);
+
+   for (i = 0, p = 0; p < DMG07_PORTS; p++)
+   {
+      if (!handle[p])
+         continue;
+      if (w[i].grant < grant)
+         grant = w[i].grant;
+      i++;
+   }
+   return grant;
+}
+
+static void pump_all(void)
+{
+   unsigned p;
+   for (p = 0; p < DMG07_PORTS; p++)
+      if (handle[p])
+         port_pump(p);
 }
 
 /* Apply every state stamped at or before `tick`. */
@@ -272,9 +332,6 @@ static void attach_all(void)
       if (handle[p])
          continue;
       handle[p] = link_iface.attach(p, LINK_PROTOCOL, LINK_CLOCK_RATE);
-      anchored[p] = 0;
-      peers[p] = 0;
-      self_id[p] = 0;
       if (!handle[p])
          log_msg(RETRO_LOG_WARN, "the frontend refused link port %u\n", p);
    }
@@ -289,8 +346,6 @@ static void detach_all(void)
       if (handle[p])
          link_iface.detach(handle[p]);
       handle[p] = NULL;
-      peers[p] = 0;
-      anchored[p] = 0;
    }
 }
 
@@ -416,26 +471,31 @@ static int all_ready(void)
 }
 
 
+/* One retro_run: exactly FRAME_TICKS on the ports' clock, attached or not.
+ * The frame-start advance of every attached port comes before anything else on
+ * them, and the frame-end publish (local = request = the frame's end) before
+ * returning. */
 static void run_frame(void)
 {
    uint64_t end = st.now + FRAME_TICKS;
    unsigned p;
 
-   if (!link_have_iface)
+   if (!handle[0] && !handle[1] && !handle[2] && !handle[3])
    {
       st.now = end;
       return;
    }
 
+   advance_all(st.now);
+   for (p = 0; p < DMG07_PORTS; p++)
+      port_refresh(p);
+   pump_all();
+   power(cabled(0));
+
    while (st.now < end)
    {
       uint64_t want = st.now + LINK_GRAIN;
-      uint64_t grant = (uint64_t)-1;
-      int any = 0;
-
-      for (p = 0; p < DMG07_PORTS; p++)
-         port_refresh(p);
-      power(cabled(0));
+      uint64_t grant;
 
       /* A slot that is due but held: look again shortly rather than at once. */
       int held = st.powered && st.now >= st.next_slot && !all_ready();
@@ -445,40 +505,27 @@ static void run_frame(void)
          want = st.next_slot;
       if (want > end)
          want = end;
-      if (want <= st.now)
-         want = st.now;
 
-      for (p = 0; p < DMG07_PORTS; p++)
+      if (want > st.now)
       {
-         uint32_t wake = RETRO_LINK_WAKE_NONE;
-         uint64_t g;
-         if (!cabled(p))
-            continue;
-         g = port_advance(p, want, &wake);
-         port_pump(p);
-         if (g != RETRO_LINK_UNBOUNDED && g < grant)
-            grant = g;
-         any = 1;
+         /* Within the promise (now + LINK_HORIZON) and the frame's end. */
+         grant = advance_all(want);
+         pump_all();
+         if (grant == RETRO_LINK_UNBOUNDED || grant > want)
+            grant = want;
+         if (grant > st.now)
+            st.now = grant;
       }
-      if (!any || grant == (uint64_t)-1 || grant > want)
-         grant = want;
-
-      if (grant > st.now)
-         st.now = grant;
       for (p = 0; p < DMG07_PORTS; p++)
          if (cabled(p))
             port_apply(p, st.now);
 
       if (st.powered && st.now >= st.next_slot && all_ready())
          slot();
-      else if (grant <= st.now && want > st.now)
-         continue;
    }
 
-   /* Say where the frame ended on every wire (the printer's frame-edge note). */
-   for (p = 0; p < DMG07_PORTS; p++)
-      if (cabled(p) && anchored[p])
-         port_advance(p, st.now, NULL);
+   advance_all(end);
+   pump_all();
 }
 
 static void present(void)
@@ -522,14 +569,18 @@ RETRO_API void retro_set_input_state(retro_input_state_t cb) { input_state_cb = 
 RETRO_API void retro_init(void)
 {
    memset(&link_iface, 0, sizeof(link_iface));
-   link_have_iface = environ_cb(RETRO_ENVIRONMENT_GET_LINK_INTERFACE, &link_iface);
+   link_iface.interface_version = RETRO_LINK_INTERFACE_VERSION;
+   link_iface.ports = link_ports;
+   link_have_iface = environ_cb(RETRO_ENVIRONMENT_GET_LINK_INTERFACE, &link_iface)
+      && link_iface.interface_version >= 1;
    if (!link_have_iface)
       log_msg(RETRO_LOG_WARN, "the frontend has no link bus; nothing can connect\n");
 }
 
 RETRO_API void retro_deinit(void)
 {
-   detach_all();
+   /* retro_unload_game detached the ports: no link call is made here. */
+   memset(handle, 0, sizeof(handle));
 }
 
 RETRO_API void retro_get_system_info(struct retro_system_info *info)
